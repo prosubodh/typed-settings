@@ -202,6 +202,8 @@ export interface WatchHandle<T = unknown> {
   reload(): Promise<void>;
   dispose(): Promise<void>;
   readonly version: number;
+  readonly lastError: unknown;
+  readonly lastReloadAt: number;
 }
 
 function extractWatchFiles(sources: SettingsOptions<StandardSchemaV1>['sources']): string[] {
@@ -322,8 +324,6 @@ export function watchSettings<S extends StandardSchemaV1>(
   let version = 0;
   let lastError: unknown = null;
   let lastReloadAt = Date.now();
-  void lastError;
-  void lastReloadAt;
   let reloadId = 0;
   let disposed = false;
   let timer: ReturnType<typeof setTimeout> | null = null;
@@ -357,6 +357,12 @@ export function watchSettings<S extends StandardSchemaV1>(
     },
     get version() {
       return version;
+    },
+    get lastError() {
+      return lastError;
+    },
+    get lastReloadAt() {
+      return lastReloadAt;
     },
   };
 

@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+## 0.2.3
+
+- **Security hardening:**
+  - `hashicorpProvider` now validates `mount` and `path` against traversal (`..`, `.`), query (`?`), fragment (`#`), and backslash (`\`) injection (`E_USAGE`).
+  - `init` now refuses to write through symlinks (`E_SYMLINK`), matching `gen --force`.
+  - `maskIfSecret` also scrubs URL-encoded (`encodeURIComponent`) secret values from validation error messages, and `check --format json` redacts `bigint` secret leaves.
+  - Updated dependencies (`npm audit fix`) so production dependencies have 0 reported vulnerabilities.
+- **Refactoring:**
+  - Unified sync/async source collection and pipeline finalization in `src/index.ts` (`resolveStaticSource`, `finalizeLayers`), reducing core gzip size.
+  - Extracted shared CLI file-guard helpers (`src/cli/fs-guard.ts`), CLI flag validation (`validateCheckWatchFlags`), and reused `raceTimeout()` in `awsProvider`.
+- **Enhancements & Repo Management:**
+  - Exposed `lastError` and `lastReloadAt` on `WatchHandle` (`watchSettings`).
+  - Added `.github/dependabot.yml` and `npm audit --omit=dev --audit-level=high` to CI.
+
 ## 0.2.2
 
 - **Type safety for consumers.** Promoted `@standard-schema/spec` from `devDependencies`

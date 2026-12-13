@@ -1,5 +1,6 @@
-import { mkdirSync, writeFileSync, existsSync, readFileSync, chmodSync } from 'node:fs';
-import { resolve, join, dirname } from 'node:path';
+import { existsSync, readFileSync } from 'node:fs';
+import { resolve, join } from 'node:path';
+import { isSymlink, writeGuardedFile } from './fs-guard.js';
 
 /** Arguments for {@link runInit} (mirrors the `init` CLI flags). */
 export interface InitArgs {
@@ -114,6 +115,12 @@ export async function runInit(args: InitArgs): Promise<number> {
     if (args.check && drifted.length > 0) return 2;
     return 0;
   }
+  for (const f of files) {
+    if (isSymlink(f.path)) {
+      console.error(`E_SYMLINK: ${f.path} is a symlink — refusing to write through it`);
+      return 2;
+    }
+  }
   let written = 0;
   let skipped = 0;
   for (const f of files) {
@@ -125,15 +132,7 @@ export async function runInit(args: InitArgs): Promise<number> {
       skipped++;
       continue;
     }
-    mkdirSync(dirname(f.path), { recursive: true });
-    writeFileSync(f.path, f.content, { mode: 0o600 });
-    try {
-      // mode only applies to new files — enforce 0600 on overwrites too.
-      chmodSync(f.path, 0o600);
-      /* v8 ignore next 3 -- chmod failure is best-effort (Windows/no-permission) */
-    } catch {
-      // Windows/no-permission: best effort
-    }
+    writeGuardedFile(f.path, f.content);
     written++;
   }
   console.log(`init: ${lib} + ${format} scaffolding ${written > 0 ? `written (${written} file${written === 1 ? '' : 's'})` : 'already up to date'}`);

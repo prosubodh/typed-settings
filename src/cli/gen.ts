@@ -1,7 +1,8 @@
-import { writeFileSync, mkdirSync, existsSync, chmodSync, lstatSync } from 'node:fs';
-import { resolve, dirname } from 'node:path';
+import { existsSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { loadSchema } from './load-schema.js';
 import { describeSchema, toEnvExample, toMarkdownDocs } from './describe.js';
+import { isSymlink, writeGuardedFile } from './fs-guard.js';
 
 /** Arguments for {@link runGen} (mirrors the `gen` CLI flags). */
 export interface GenArgs {
@@ -15,18 +16,6 @@ export interface GenArgs {
   prefix?: string;
   /** Overwrite existing `out`/`docs` (default false). */
   force?: boolean; // overwrite existing out/docs (default false)
-}
-
-/**
- * True when `p` exists and is a symlink (via lstat, so a dangling link counts).
- * ENOENT reads as false — nothing to refuse.
- */
-function isSymlink(p: string): boolean {
-  try {
-    return lstatSync(p).isSymbolicLink();
-  } catch {
-    return false;
-  }
 }
 
 /**
@@ -65,15 +54,7 @@ export async function runGen(args: GenArgs): Promise<number> {
     }
   };
   const writeGuarded = (p: string, content: string): void => {
-    mkdirSync(dirname(p), { recursive: true });
-    writeFileSync(p, content, { mode: 0o600 });
-    try {
-      // mode is ignored on Windows — repair like init does.
-      chmodSync(p, 0o600);
-      /* v8 ignore next 3 -- chmod failure is best-effort (Windows/no-permission) */
-    } catch {
-      // Windows/no-permission: best effort
-    }
+    writeGuardedFile(p, content);
     console.log(`gen: wrote ${p}`);
   };
   if (outPath) {

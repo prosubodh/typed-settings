@@ -18,6 +18,7 @@ jobs:
           node-version: ${{ matrix.node }}
           cache: npm
       - run: npm ci
+      - run: npm audit --omit=dev --audit-level=high
       - run: npm run typecheck
       # The init-template integration tests load the built package
       # (typed-settings self-resolves to dist/), so build before testing.

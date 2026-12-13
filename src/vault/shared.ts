@@ -199,11 +199,17 @@ export function sanitizeUrl(url: string): string {
     return url;
   }
 }
-export async function raceTimeout<T>(attempt: Promise<T>, timeoutMs: number, path: string, from: string): Promise<T> {
+export async function raceTimeout<T>(
+  attempt: Promise<T>,
+  timeoutMs: number,
+  path: string,
+  from: string,
+  message = 'E_TIMEOUT: request timed out',
+): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   const timeout = new Promise<never>((_, rej) => {
     timer = setTimeout(
-      () => rej(new ConfigError([{ path, from, message: 'E_TIMEOUT: request timed out' }], 'E_TIMEOUT')),
+      () => rej(new ConfigError([{ path, from, message }], 'E_TIMEOUT')),
       timeoutMs,
     );
   });

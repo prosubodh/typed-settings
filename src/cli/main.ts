@@ -5,6 +5,27 @@ import { runInit } from './init.js';
 import { runGen } from './gen.js';
 import { runWatch } from './watch.js';
 
+function validateCheckWatchFlags(values: {
+  array?: string;
+  format?: string;
+  'secret-keys'?: string;
+}): { array: 'replace' | 'concat' | 'mergeIndex'; format: 'human' | 'json'; secretKeys?: string[] } | null {
+  // parseArgs accepts any string — reject unknown enum values here (usage error).
+  if (values.array !== undefined && !['replace', 'concat', 'mergeIndex'].includes(values.array)) {
+    console.error(`E_USAGE: --array must be replace|concat|mergeIndex (got ${JSON.stringify(values.array)})`);
+    return null;
+  }
+  if (values.format !== undefined && !['human', 'json'].includes(values.format)) {
+    console.error(`E_USAGE: --format must be human|json (got ${JSON.stringify(values.format)})`);
+    return null;
+  }
+  return {
+    array: values.array as 'replace' | 'concat' | 'mergeIndex',
+    format: values.format as 'human' | 'json',
+    secretKeys: values['secret-keys']?.split(',').map((s) => s.trim()).filter(Boolean),
+  };
+}
+
 /**
  * CLI dispatcher (`check|init|gen|watch`). Returns the process exit code
  * instead of exiting, so it's testable: 0 ok, 1 invalid, 2 usage/load error.
@@ -37,25 +58,18 @@ export async function main(argv = process.argv.slice(2)): Promise<number> {
         console.error('E_USAGE: check -s schema.ts -c base.yaml,.env');
         return 2;
       }
-      // parseArgs accepts any string — reject unknown enum values here (usage error).
-      if (values.array !== undefined && !['replace', 'concat', 'mergeIndex'].includes(values.array)) {
-        console.error(`E_USAGE: --array must be replace|concat|mergeIndex (got ${JSON.stringify(values.array)})`);
-        return 2;
-      }
-      if (values.format !== undefined && !['human', 'json'].includes(values.format)) {
-        console.error(`E_USAGE: --format must be human|json (got ${JSON.stringify(values.format)})`);
-        return 2;
-      }
+      const validated = validateCheckWatchFlags(values);
+      if (!validated) return 2;
       return await runCheck({
         schema: values.schema,
         config: values.config,
         strict: values.strict,
         expand: values.expand,
-        array: values.array as 'replace' | 'concat' | 'mergeIndex',
-        format: values.format as 'human' | 'json',
+        array: validated.array,
+        format: validated.format,
         schemaExport: values['schema-export'],
         prefix: values.prefix,
-        secretKeys: values['secret-keys']?.split(',').map((s) => s.trim()).filter(Boolean),
+        secretKeys: validated.secretKeys,
       });
     }
     if (cmd === 'init') {
@@ -126,24 +140,18 @@ export async function main(argv = process.argv.slice(2)): Promise<number> {
           'secret-keys': { type: 'string' },
         },
       });
-      if (values.array !== undefined && !['replace', 'concat', 'mergeIndex'].includes(values.array)) {
-        console.error(`E_USAGE: --array must be replace|concat|mergeIndex (got ${JSON.stringify(values.array)})`);
-        return 2;
-      }
-      if (values.format !== undefined && !['human', 'json'].includes(values.format)) {
-        console.error(`E_USAGE: --format must be human|json (got ${JSON.stringify(values.format)})`);
-        return 2;
-      }
+      const validated = validateCheckWatchFlags(values);
+      if (!validated) return 2;
       return await runWatch({
         schema: values.schema,
         config: values.config,
         schemaExport: values['schema-export'],
         strict: values.strict,
         expand: values.expand,
-        array: values.array as 'replace' | 'concat' | 'mergeIndex',
-        format: values.format as 'human' | 'json',
+        array: validated.array,
+        format: validated.format,
         prefix: values.prefix,
-        secretKeys: values['secret-keys']?.split(',').map((s) => s.trim()).filter(Boolean),
+        secretKeys: validated.secretKeys,
         once: values.once,
         exitOnError: values['exit-on-error'],
         exitOnChildError: values['exit-on-child-error'],

@@ -7,7 +7,7 @@
  */
 import type { Flat, SecretProvider } from '../types.js';
 import { ConfigError, byteLengthUtf8 } from '../errors.js';
-import { assertPositive, normalizeSecretMap } from './shared.js';
+import { assertPositive, normalizeSecretMap, raceTimeout } from './shared.js';
 
 /** Minimal Secrets Manager surface this provider needs (real SDK client or a fake). */
 export interface AwsSecretsClient {
@@ -42,26 +42,6 @@ export interface AwsProviderOptions {
   maxBytesSecret?: number; // default 64kb (SM cap)
   /** SSM value cap in bytes. Default 8 KiB. */
   maxBytesParam?: number; // default 8kb (SSM cap)
-}
-
-async function withTimeout<T>(p: Promise<T>, ms: number, name: string): Promise<T> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const timeout = new Promise<never>((_, rej) => {
-    timer = setTimeout(
-      () => rej(new ConfigError([{ path: name, from: name, message: 'E_TIMEOUT' }], 'E_TIMEOUT')),
-      ms,
-    );
-  });
-  // Suppress unhandled rejection if the timeout wins and the client call
-  // settles later (fatal under --unhandled-rejections=strict otherwise).
-  // The race below still observes the original outcome.
-  void p.catch(() => {});
-  try {
-    return await Promise.race([p, timeout]);
-  } finally {
-    // clearTimeout tolerates undefined — no branch needed.
-    clearTimeout(timer);
-  }
 }
 
 /** Defer a client call so synchronous throws become rejections (mapped below). */
@@ -144,7 +124,7 @@ export function awsProvider(opts: AwsProviderOptions): SecretProvider {
     for (const id of opts.secrets) {
       let raw: { SecretString?: string; SecretBinary?: Uint8Array | string } | string;
       try {
-        raw = await withTimeout(deferred(() => opts.secretsClient!.getSecretValue(id)), remainingMs(), name);
+        raw = await raceTimeout(deferred(() => opts.secretsClient!.getSecretValue(id)), remainingMs(), name, name, 'E_TIMEOUT');
       } catch (e) {
         wrapClientError(e, id, name);
       }
@@ -264,10 +244,12 @@ export function awsProvider(opts: AwsProviderOptions): SecretProvider {
     // WithDecryption:true is enforced by the real SDK call; injected test clients emulate it.
     let map: Record<string, string>;
     try {
-      map = await withTimeout(
+      map = await raceTimeout(
         deferred(() => opts.ssmClient!.getParameters(opts.params!, true)),
         remainingMs(),
         name,
+        name,
+        'E_TIMEOUT',
       );
     } catch (e) {
       wrapClientError(e, '<ssm>', name);

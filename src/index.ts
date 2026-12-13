@@ -401,6 +401,77 @@ function timeoutError(name: string, budgetMs: number): ConfigError {
   );
 }
 
+function parseEnvLayer(text: string, label: string): Record<string, unknown> {
+  try {
+    return parseEnvText(text) as Record<string, unknown>;
+  } catch (e) {
+    const err = e as Error;
+    throw new ConfigError([{ path: '<root>', from: label, message: err.message }], 'E_PARSE');
+  }
+}
+
+/**
+ * Resolves a non-provider source into a Layer (or `undefined` when a missing file
+ * is skipped). Returns `null` when `src` is a provider object so sync/async
+ * callers can invoke `prov.load()` with their own error/timeout policy.
+ */
+function resolveStaticSource(
+  src: SourceInput,
+  opts: SettingsOptions<StandardSchemaV1>,
+  envSnapshot: Flat,
+  maxBytes: number,
+): Layer | null | undefined {
+  const prefix = opts.prefix;
+  if (src === 'env') {
+    return flatToLayer({ ...envSnapshot } as Record<string, unknown>, 'env', undefined, prefix, opts, false, true);
+  }
+  if (src === '.env' || src === '.env.local') {
+    const text = readFileSyncSafe(src, maxBytes, opts.fs);
+    if (text === undefined) return undefined;
+    return flatToLayer(parseEnvLayer(text, src), src, undefined, prefix, opts, false);
+  }
+  if (typeof src === 'string') {
+    const text = readFileSyncSafe(src, maxBytes, opts.fs);
+    if (text === undefined) return undefined;
+    const lower = src.toLowerCase();
+    if (lower.endsWith('.json') || lower.endsWith('.yaml') || lower.endsWith('.yml') || lower.endsWith('.toml')) {
+      return structuredToLayer(parseStructuredFile(src, text), src, prefix);
+    }
+    return flatToLayer(parseEnvLayer(text, src), src, undefined, prefix, opts, false);
+  }
+  if (src && typeof src === 'object' && 'text' in src) {
+    return flatToLayer(parseEnvLayer((src as { text: string }).text, 'text'), 'text', undefined, prefix, opts, false);
+  }
+  if (src && typeof src === 'object' && 'map' in src) {
+    const m = src as { map: Flat; prefix?: string };
+    return flatToLayer((m.map ?? {}) as Record<string, unknown>, 'overrides', m.prefix, prefix, opts, false);
+  }
+  if (src && typeof src === 'object' && 'file' in src) {
+    const p = (src as { file: string }).file;
+    const text = readFileSyncSafe(p, maxBytes, opts.fs);
+    if (text === undefined) return undefined;
+    const lower = p.toLowerCase();
+    if (lower.endsWith('.json') || lower.endsWith('.yaml') || lower.endsWith('.yml') || lower.endsWith('.toml')) {
+      return structuredToLayer(parseStructuredFile(p, text), p, prefix);
+    }
+    return flatToLayer(parseEnvLayer(text, p), p, undefined, prefix, opts, false);
+  }
+  if (src && typeof src === 'object' && 'dir' in src) {
+    // Core never touches directories: resolve them with loadSecretsDir()
+    // from `typed-settings/node` and pass the result back as `{ map }`.
+    // Loud, not silent — an unread secrets dir must never look like defaults.
+    throw new ConfigError(
+      [{ path: (src as { dir: string }).dir, from: 'config', message: 'E_USAGE: { dir } sources need loadSecretsDir() from typed-settings/node, passed back as { map }' }],
+      'E_USAGE',
+    );
+  }
+  if (src && typeof src === 'object') {
+    if (asProvider(src)) return null;
+    return flatToLayer(src as Record<string, unknown>, 'overrides', undefined, prefix, opts, false);
+  }
+  return undefined;
+}
+
 function collectSources(opts: SettingsOptions<StandardSchemaV1>, envSnapshot: Flat): { layers: Layer[]; fromMap: Map<string, string> } {
   const sources = opts.sources ?? ['.env', 'env'];
   const prefix = opts.prefix;
@@ -412,85 +483,39 @@ function collectSources(opts: SettingsOptions<StandardSchemaV1>, envSnapshot: Fl
     layers.push(layer);
     recordLayerFrom(fromMap, layer);
   };
-  const parseEnv = (text: string, label: string): Record<string, unknown> => {
-    try {
-      return parseEnvText(text) as Record<string, unknown>;
-    } catch (e) {
-      const err = e as Error;
-      throw new ConfigError([{ path: '<root>', from: label, message: err.message }], 'E_PARSE');
-    }
-  };
 
   // Precedence is listed order: later sources deep-merge over earlier ones.
   // Default ['.env','env'] gives env highest — correct.
   for (const src of sources) {
-    if (src === 'env') {
-      push(flatToLayer({ ...envSnapshot } as Record<string, unknown>, 'env', undefined, prefix, opts, false, true));
-    } else if (src === '.env' || src === '.env.local') {
-      const text = readFileSyncSafe(src, maxBytes, opts.fs);
-      if (text === undefined) continue; // missing file -> skip
-      push(flatToLayer(parseEnv(text, src), src, undefined, prefix, opts, false));
-    } else if (typeof src === 'string') {
-      const text = readFileSyncSafe(src, maxBytes, opts.fs);
-      if (text === undefined) continue;
-      const lower = src.toLowerCase();
-      if (lower.endsWith('.json') || lower.endsWith('.yaml') || lower.endsWith('.yml') || lower.endsWith('.toml')) {
-        push(structuredToLayer(parseStructuredFile(src, text), src, prefix));
-      } else {
-        push(flatToLayer(parseEnv(text, src), src, undefined, prefix, opts, false));
-      }
-    } else if (src && typeof src === 'object' && 'text' in src) {
-      push(flatToLayer(parseEnv((src as { text: string }).text, 'text'), 'text', undefined, prefix, opts, false));
-    } else if (src && typeof src === 'object' && 'map' in src) {
-      const m = src as { map: Flat; prefix?: string };
-      push(flatToLayer((m.map ?? {}) as Record<string, unknown>, 'overrides', m.prefix, prefix, opts, false));
-    } else if (src && typeof src === 'object' && 'file' in src) {
-      const p = (src as { file: string }).file;
-      const text = readFileSyncSafe(p, maxBytes, opts.fs);
-      if (text === undefined) continue;
-      const lower = p.toLowerCase();
-      if (lower.endsWith('.json') || lower.endsWith('.yaml') || lower.endsWith('.yml') || lower.endsWith('.toml')) {
-        push(structuredToLayer(parseStructuredFile(p, text), p, prefix));
-      } else {
-        push(flatToLayer(parseEnv(text, p), p, undefined, prefix, opts, false));
-      }
-    } else if (src && typeof src === 'object' && 'dir' in src) {
-      // Core never touches directories: resolve them with loadSecretsDir()
-      // from `typed-settings/node` and pass the result back as `{ map }`.
-      // Loud, not silent — an unread secrets dir must never look like defaults.
-      throw new ConfigError(
-        [{ path: (src as { dir: string }).dir, from: 'config', message: 'E_USAGE: { dir } sources need loadSecretsDir() from typed-settings/node, passed back as { map }' }],
-        'E_USAGE',
-      );
-    } else if (src && typeof src === 'object') {
-      const prov = asProvider(src);
-      if (prov) {
-        const srcPrefix = 'prefix' in src ? (src as { prefix?: string }).prefix : undefined;
-        let loaded: unknown;
-        try {
-          loaded = prov.load();
-        } catch (e) {
-          // A foreign copy's ConfigError (dual ESM/CJS) still matches via
-          // Symbol.hasInstance — keep its code instead of wrapping as E_PROVIDER.
-          if (e instanceof ConfigError) throw e;
-          const err = e as Error;
-          // Parity with async path: provider throws become E_PROVIDER, never raw.
-          throw new ConfigError(
-            [{ path: prov.name, from: prov.name, message: `E_PROVIDER: ${err?.message ?? String(e)}` }],
-            'E_PROVIDER',
-          );
-        }
-        if (isThenable(loaded)) {
-          throw new ConfigError(
-            [{ path: '<root>', from: prov.name, message: `USE_ASYNC: provider '${prov.name}' is async — switch to settingsAsync()` }],
-            'USE_ASYNC',
-          );
-        }
-        push(flatToLayer((loaded ?? {}) as Record<string, unknown>, prov.name, srcPrefix, prefix, opts, !opts.expandSecrets));
-      } else {
-        push(flatToLayer(src as Record<string, unknown>, 'overrides', undefined, prefix, opts, false));
-      }
+    const resolved = resolveStaticSource(src, opts, envSnapshot, maxBytes);
+    if (resolved === undefined) continue;
+    if (resolved !== null) {
+      push(resolved);
+      continue;
     }
+    const prov = asProvider(src as object)!;
+    const srcPrefix = 'prefix' in (src as object) ? (src as { prefix?: string }).prefix : undefined;
+    let loaded: unknown;
+    try {
+      loaded = prov.load();
+    } catch (e) {
+      // A foreign copy's ConfigError (dual ESM/CJS) still matches via
+      // Symbol.hasInstance — keep its code instead of wrapping as E_PROVIDER.
+      if (e instanceof ConfigError) throw e;
+      const err = e as Error;
+      // Parity with async path: provider throws become E_PROVIDER, never raw.
+      throw new ConfigError(
+        [{ path: prov.name, from: prov.name, message: `E_PROVIDER: ${err?.message ?? String(e)}` }],
+        'E_PROVIDER',
+      );
+    }
+    if (isThenable(loaded)) {
+      throw new ConfigError(
+        [{ path: '<root>', from: prov.name, message: `USE_ASYNC: provider '${prov.name}' is async — switch to settingsAsync()` }],
+        'USE_ASYNC',
+      );
+    }
+    push(flatToLayer((loaded ?? {}) as Record<string, unknown>, prov.name, srcPrefix, prefix, opts, !opts.expandSecrets));
   }
 
   return { layers, fromMap };
@@ -513,14 +538,6 @@ async function collectSourcesAsync(
   const push = (layer: Layer) => {
     layers.push(layer);
     recordLayerFrom(fromMap, layer);
-  };
-  const parseEnv = (text: string, label: string): Record<string, unknown> => {
-    try {
-      return parseEnvText(text) as Record<string, unknown>;
-    } catch (e) {
-      const err = e as Error;
-      throw new ConfigError([{ path: '<root>', from: label, message: err.message }], 'E_PARSE');
-    }
   };
   const withTimeout = async <T>(name: string, fn: () => T | Promise<T>): Promise<T> => {
     // Shared deadline: the whole async collection races `timeoutMs`, so N slow
@@ -549,54 +566,16 @@ async function collectSourcesAsync(
     return winner;
   };
   for (const src of sources) {
-    if (src === 'env') {
-      push(flatToLayer({ ...envSnapshot } as Record<string, unknown>, 'env', undefined, prefix, opts, false, true));
-    } else if (src === '.env' || src === '.env.local') {
-      const text = readFileSyncSafe(src, maxBytes, opts.fs);
-      if (text === undefined) continue;
-      push(flatToLayer(parseEnv(text, src), src, undefined, prefix, opts, false));
-    } else if (typeof src === 'string') {
-      const text = readFileSyncSafe(src, maxBytes, opts.fs);
-      if (text === undefined) continue;
-      const lower = src.toLowerCase();
-      if (lower.endsWith('.json') || lower.endsWith('.yaml') || lower.endsWith('.yml') || lower.endsWith('.toml')) {
-        push(structuredToLayer(parseStructuredFile(src, text), src, prefix));
-      } else {
-        push(flatToLayer(parseEnv(text, src), src, undefined, prefix, opts, false));
-      }
-    } else if (src && typeof src === 'object' && 'text' in src) {
-      push(flatToLayer(parseEnv((src as { text: string }).text, 'text'), 'text', undefined, prefix, opts, false));
-    } else if (src && typeof src === 'object' && 'map' in src) {
-      const m = src as { map: Flat; prefix?: string };
-      push(flatToLayer((m.map ?? {}) as Record<string, unknown>, 'overrides', m.prefix, prefix, opts, false));
-    } else if (src && typeof src === 'object' && 'file' in src) {
-      const p = (src as { file: string }).file;
-      const text = readFileSyncSafe(p, maxBytes, opts.fs);
-      if (text === undefined) continue;
-      const lower = p.toLowerCase();
-      if (lower.endsWith('.json') || lower.endsWith('.yaml') || lower.endsWith('.yml') || lower.endsWith('.toml')) {
-        push(structuredToLayer(parseStructuredFile(p, text), p, prefix));
-      } else {
-        push(flatToLayer(parseEnv(text, p), p, undefined, prefix, opts, false));
-      }
-    } else if (src && typeof src === 'object' && 'dir' in src) {
-      // Core never touches directories: resolve them with loadSecretsDir()
-      // from `typed-settings/node` and pass the result back as `{ map }`.
-      // Loud, not silent — an unread secrets dir must never look like defaults.
-      throw new ConfigError(
-        [{ path: (src as { dir: string }).dir, from: 'config', message: 'E_USAGE: { dir } sources need loadSecretsDir() from typed-settings/node, passed back as { map }' }],
-        'E_USAGE',
-      );
-    } else if (src && typeof src === 'object') {
-      const prov = asProvider(src);
-      if (prov) {
-        const srcPrefix = 'prefix' in src ? (src as { prefix?: string }).prefix : undefined;
-        const loaded = (await withTimeout(prov.name, () => prov.load())) as Record<string, unknown>;
-        push(flatToLayer(loaded ?? {}, prov.name, srcPrefix, prefix, opts, !opts.expandSecrets));
-      } else {
-        push(flatToLayer(src as Record<string, unknown>, 'overrides', undefined, prefix, opts, false));
-      }
+    const resolved = resolveStaticSource(src, opts, envSnapshot, maxBytes);
+    if (resolved === undefined) continue;
+    if (resolved !== null) {
+      push(resolved);
+      continue;
     }
+    const prov = asProvider(src as object)!;
+    const srcPrefix = 'prefix' in (src as object) ? (src as { prefix?: string }).prefix : undefined;
+    const loaded = (await withTimeout(prov.name, () => prov.load())) as Record<string, unknown>;
+    push(flatToLayer(loaded ?? {}, prov.name, srcPrefix, prefix, opts, !opts.expandSecrets));
   }
   return { layers, fromMap };
 }
@@ -613,11 +592,12 @@ function computeSkipTops(layers: Layer[]): Set<string> {
   );
 }
 
-function buildConfigObject(
+function finalizeLayers(
+  layers: Layer[],
+  fromMap: Map<string, string>,
   opts: SettingsOptions<StandardSchemaV1>,
   envSnapshot: Flat,
 ): { input: unknown; fromFor: (path: string) => string } {
-  const { layers, fromMap } = collectSources(opts, envSnapshot);
   const arrayStrategy = opts.arrayStrategy ?? 'replace';
 
   // Ordered deep-merge: later sources win per leaf, across flat and file layers alike.
@@ -647,6 +627,14 @@ function buildConfigObject(
     return fromMap.get(top) ?? 'defaults';
   };
   return { input: merged, fromFor };
+}
+
+function buildConfigObject(
+  opts: SettingsOptions<StandardSchemaV1>,
+  envSnapshot: Flat,
+): { input: unknown; fromFor: (path: string) => string } {
+  const { layers, fromMap } = collectSources(opts, envSnapshot);
+  return finalizeLayers(layers, fromMap, opts, envSnapshot);
 }
 
 interface ExpandCtx {
@@ -904,26 +892,7 @@ async function buildConfigObjectAsync(
   envSnapshot: Flat,
 ): Promise<{ input: unknown; fromFor: (path: string) => string }> {
   const { layers, fromMap } = await collectSourcesAsync(opts, envSnapshot);
-  const arrayStrategy = opts.arrayStrategy ?? 'replace';
-  let merged: unknown = {};
-  for (const layer of layers) {
-    merged = deepMerge(merged, layer.node, arrayStrategy);
-  }
-  const skipTops = computeSkipTops(layers);
-  if (opts.expand !== false) {
-    merged = expandDeepStrings(merged, makeLookup(merged, envSnapshot), {
-      allowUnresolved: opts.allowUnresolved,
-      fromMap,
-      skipTops,
-    });
-  }
-  if (opts.coerce !== false) merged = coerceDeep(merged);
-  const fromFor = (path: string): string => {
-    const top = path.split('.')[0]!.toLowerCase();
-    if (top === '<root>') return 'schema';
-    return fromMap.get(top) ?? 'defaults';
-  };
-  return { input: merged, fromFor };
+  return finalizeLayers(layers, fromMap, opts, envSnapshot);
 }
 
 function getLeafByPath(input: unknown, path: string): unknown {
@@ -986,6 +955,8 @@ function maskIfSecret(path: string, message: string, input: unknown, secretKeys?
     out = out.split(raw).join(redacted);
     const b64 = base64Of(raw);
     if (b64 && b64.length > 8) out = out.split(b64).join(redacted);
+    const enc = encodeURIComponent(raw);
+    if (enc !== raw) out = out.split(enc).join(redacted);
   }
   return `${out} (redacted)`;
 }

@@ -37,12 +37,23 @@ function tokenFromEnv(explicit?: string): string | undefined {
   return g.process?.env?.['VAULT_TOKEN'];
 }
 
+function assertSafeVaultSegment(val: string, field: string): void {
+  if (/[?#\\]/.test(val) || val.split('/').some((seg) => seg === '..' || seg === '.')) {
+    throw new ConfigError(
+      [{ path: field, from: 'hashicorp', message: `E_USAGE: ${field} must not contain '?', '#', '\\', '.' or '..' segments` }],
+      'E_USAGE',
+    );
+  }
+}
+
 /**
  * Reads one Vault path into a flat map. Concurrent `load()` calls share a
  * single in-flight request; failures reset so the next call retries.
  */
 export function hashicorpProvider(opts: HashicorpOptions): SecretProvider {
   const mount = (opts.mount ?? 'secret').replace(/^\/+|\/+$/g, '');
+  assertSafeVaultSegment(mount, 'mount');
+  assertSafeVaultSegment(opts.path, 'path');
   const timeoutMs = opts.timeoutMs ?? 5000;
   const maxBytes = opts.maxBytes ?? 1024 * 1024;
   assertPositive(timeoutMs, 'timeoutMs', 'hashicorp');

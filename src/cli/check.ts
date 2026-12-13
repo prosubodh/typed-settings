@@ -15,7 +15,7 @@ function redactForJson(cfg: unknown, secretKeys?: (string | RegExp)[], prefix = 
       // coerces to a number before validation ever sees it).
       const leaking =
         isSecretKey(path, secretKeys) &&
-        ((typeof v === 'string' && v.length > 0) || typeof v === 'number' || typeof v === 'boolean');
+        ((typeof v === 'string' && v.length > 0) || typeof v === 'number' || typeof v === 'boolean' || typeof v === 'bigint');
       out[k] = leaking
         ? (typeof v === 'string' ? redactValue(path, v, secretKeys) : '(redacted)')
         : redactForJson(v, secretKeys, path);

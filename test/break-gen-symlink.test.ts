@@ -20,6 +20,7 @@ vi.mock('../src/cli/load-schema.js', () => ({
 }));
 
 import { runGen } from '../src/cli/gen.js';
+import { runInit } from '../src/cli/init.js';
 
 describe('break: gen symlink guard', () => {
   it('refuses a symlinked --out even with --force (E_SYMLINK)', async () => {
@@ -28,6 +29,18 @@ describe('break: gen symlink guard', () => {
     console.error = (...a: unknown[]) => void errs.push(a);
     try {
       expect(await runGen({ schema: 's.ts', out: 'x/.env.example', force: true })).toBe(2);
+      expect(errs.some((a) => String(a[0]).includes('E_SYMLINK'))).toBe(true);
+    } finally {
+      console.error = orig;
+    }
+  });
+
+  it('init refuses a symlinked target even with --force (E_SYMLINK)', async () => {
+    const errs: unknown[][] = [];
+    const orig = console.error;
+    console.error = (...a: unknown[]) => void errs.push(a);
+    try {
+      expect(await runInit({ dir: 'x', force: true })).toBe(2);
       expect(errs.some((a) => String(a[0]).includes('E_SYMLINK'))).toBe(true);
     } finally {
       console.error = orig;
