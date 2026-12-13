@@ -126,7 +126,7 @@
   "devDependencies": {
     "@types/node": "^26.6.4",
     "@vitest/coverage-v8": "^3.2.7",
-    "arktype": "^2.1.0",
+    "arktype": "^3.0.6",
     "tsup": "^8.3.5",
     "typescript": "^5.6.3",
     "valibot": "^1.0.0",
